@@ -72,8 +72,12 @@ DEFAULT_DATA_ROOT = pathlib.Path(
 )
 DEFAULT_QPATH_BIN = qmr.QPATH_BIN
 PAIR_LETTER = {"1": "C", "2": "E", "3": "K", "4": "P"}
-# HE 末尾编号 -> IHC 文件名后缀
-STAIN_SUFFIX = {"1": "_HER2", "2": "_ER", "3": "_KI67", "4": "_PR"}
+# HE 末尾编号 -> IHC 染色后缀
+# -1=ER, -2=PR, -3=HER2, -4=KI67
+STAIN_SUFFIX = {"1": "_ER", "2": "_PR", "3": "_HER2", "4": "_KI67"}
+# 输出布局：flat=全部放输出根目录；image=分到 he/ihc/he_geo/ihc_geo 四个子目录
+LAYOUT_SUBDIRS = {"he": "he", "ihc": "ihc",
+                  "he_geo": "he_geo", "ihc_geo": "ihc_geo"}
 # 处理逻辑变化时递增，旧的 .batch_state 标记会自动失效并重跑。
 STATE_VERSION = 3
 
@@ -316,7 +320,7 @@ def find_ihc_stem(he_stem, ihc_dir):
 
 
 def stain_suffix(he_stem):
-    """2615446-1 -> _HER2；2615446-2 -> _ER；..."""
+    """2615446-1 -> _ER；2615446-3 -> _HER2；..."""
     m = re.search(r"-(\d)$", he_stem)
     if not m:
         return ""
@@ -683,6 +687,12 @@ def process_tile(he, ihc, he_info, ihc_info, g, args, paths, out_dir,
     out_mpp = float(args.out_mpp)
     out_w, out_h = g["out_w"], g["out_h"]
 
+    layout = getattr(args, "layout", "flat")
+    dirs = layout_dirs(out_dir, layout)
+    for d in dirs.values():
+        d.mkdir(parents=True, exist_ok=True)
+    image_layout = layout == "image"
+
     if args.no_ihc_tile:
         ihc_tile = None
     else:
@@ -731,9 +741,9 @@ def process_tile(he, ihc, he_info, ihc_info, g, args, paths, out_dir,
     stain = stain_suffix(paths["he_stem"])
     stem = tile_stem(g, tile_size, margin, out_mpp, slide_mpp,
                      paths["he_stem"])
-    he_gj = out_dir / f"{stem}_HE.geojson"
-    ihc_gj = out_dir / f"{stem}_IHC{stain}.geojson"
-    roi_gj = out_dir / f"{stem}_ROI.geojson"
+    he_gj = dirs["he_geo"] / f"{stem}_HE.geojson"
+    ihc_gj = dirs["ihc_geo"] / f"{stem}_IHC{stain}.geojson"
+    roi_gj = dirs["he_geo"] / f"{stem}_ROI.geojson"
     for p, feats in ((he_gj, he_feats), (ihc_gj, ihc_feats)):
         with open(p, "w", encoding="utf-8") as f:
             json.dump({"type": "FeatureCollection", "features": feats}, f,
@@ -753,11 +763,12 @@ def process_tile(he, ihc, he_info, ihc_info, g, args, paths, out_dir,
             "name": f"core_{core_out}",
         },
     }]}
-    with open(roi_gj, "w", encoding="utf-8") as f:
-        json.dump(roi, f, ensure_ascii=False, separators=(",", ":"))
+    if not image_layout:
+        with open(roi_gj, "w", encoding="utf-8") as f:
+            json.dump(roi, f, ensure_ascii=False, separators=(",", ":"))
 
-    tif_path = out_dir / f"{stem}.tif"
-    ihc_tif_path = ((out_dir / f"{stem}_IHC_tile{stain}.tif")
+    tif_path = dirs["he"] / f"{stem}.tif"
+    ihc_tif_path = ((dirs["ihc"] / f"{stem}_IHC_tile{stain}.tif")
                     if ihc_tile is not None else None)
     meta = {
         "he_wsi": str(paths["he_wsi"].resolve()),
@@ -808,11 +819,12 @@ def process_tile(he, ihc, he_info, ihc_info, g, args, paths, out_dir,
         meta["ihc_pyramid_levels"] = ihc_nlev
         log(f"    {ihc_tif_path.name}  levels={ihc_nlev}")
     meta_path = out_dir / f"{stem}_meta.json"
-    with open(meta_path, "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=2)
+    if not image_layout:
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
 
     png = None
-    if not args.no_preview:
+    if not args.no_preview and not image_layout:
         png = out_dir / f"{stem}_preview.png"
         qmr._render_preview(tile, he_feats, ihc_feats, str(png),
                             args.he_fill_alpha, args.ihc_fill_alpha)
@@ -824,9 +836,15 @@ def process_tile(he, ihc, he_info, ihc_info, g, args, paths, out_dir,
             log(f"    {png_ihc.name}")
 
     if not args.skip_validation:
-        validator.validate([he_gj, ihc_gj, roi_gj])
+        check_paths = [he_gj, ihc_gj]
+        if not image_layout:
+            check_paths.append(roi_gj)
+        validator.validate(check_paths)
 
-    expected = [he_gj, ihc_gj, roi_gj, tif_path, meta_path]
+    expected = [he_gj, ihc_gj, tif_path]
+    if not image_layout:
+        expected.append(roi_gj)
+        expected.append(meta_path)
     if ihc_tif_path is not None:
         expected.append(ihc_tif_path)
     if png is not None:
@@ -860,6 +878,7 @@ def signature(args, paths, tile_index):
         "state_version": STATE_VERSION,
         "he_stem": paths["he_stem"],
         "stain": stain_suffix(paths["he_stem"]),
+        "layout": getattr(args, "layout", "flat"),
         "center_um": list(args.center_um_map[paths["he_stem"]][tile_index]),
         "tile_size": int(args.tile_size),
         "margin": int(args.margin),
@@ -877,6 +896,18 @@ def signature(args, paths, tile_index):
             "ihc_dat": fsize(paths["ihc_dat"]),
         },
     }
+
+
+def layout_dirs(out_dir, layout):
+    """按输出布局返回各类文件所在目录。
+
+    flat  : 全部放 out_dir
+    image : out_dir/he、out_dir/ihc、out_dir/he_geo、out_dir/ihc_geo
+    """
+    out_dir = pathlib.Path(out_dir)
+    if layout != "image":
+        return {k: out_dir for k in LAYOUT_SUBDIRS}
+    return {k: out_dir / v for k, v in LAYOUT_SUBDIRS.items()}
 
 
 def state_dir(out_root):
@@ -1042,6 +1073,8 @@ def print_dry_run(args):
             print(f"  #{idx:02d} ({x_um:>6},{y_um:>6}) um -> "
                   f"({g['cx']:>6},{g['cy']:>6}) px  {stem}")
     print(f"\n共 {n} 个 tile，输出根目录：{out_root}")
+    if getattr(args, "layout", "flat") == "image":
+        print("输出布局：he/  ihc/  he_geo/  ihc_geo/")
 
 
 # ---------------------------------------------------------------------------
@@ -1100,6 +1133,9 @@ def run(args):
     data_root = pathlib.Path(args.data_root)
     out_root = pathlib.Path(args.out_root)
     out_root.mkdir(parents=True, exist_ok=True)
+    if getattr(args, "layout", "flat") == "image":
+        for d in layout_dirs(out_root, "image").values():
+            d.mkdir(parents=True, exist_ok=True)
     st = state_dir(out_root)
     st.mkdir(parents=True, exist_ok=True)
     log = Logger(st / "batch.log")
@@ -1371,6 +1407,10 @@ def main():
                    help="数据根目录（含 he/he_dat/ihc/ihc_dat）")
     p.add_argument("--out-root", default=None,
                    help="输出根目录，默认 <data-root>/out")
+    p.add_argument("--layout", choices=["flat", "image"], default="flat",
+                   help="输出布局：flat=全放输出目录（默认）；"
+                        "image=HE/IHC 图与 GeoJSON 分到 "
+                        "he/ihc/he_geo/ihc_geo 四个子目录")
     p.add_argument("--config", default=None,
                    help="CSV 配置：slide,index,x_um,y_um[,he_wsi,he_dat,"
                         "ihc_wsi,ihc_dat,ihc_stem,out_dir]；一行一个 patch")

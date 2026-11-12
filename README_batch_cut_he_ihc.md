@@ -17,14 +17,18 @@ cd /media/linjiatai/086399513677BED7/zhang/tool
 # 交互式：输入 HE 路径，其余路径可以回车用自动推断值
 .venv/bin/python cut_patches.py
 ```
+python cut_patches.py
+
+
 
 交互流程：
 
 ```text
 HE WSI (.svs):        直接把 .svs 拖进终端
 HE dat (.dat):        回车（自动找 ../he_dat/<HE名>.dat）
-IHC WSI (_warped.tiff): 回车（按 -1/-2/-3/-4 -> C/E/K/P 自动找）
-IHC dat (.dat):       回车（自动找 ../ihc_dat/<IHC名>_warped.dat）
+IHC WSI (_warped.tiff): 回车（按 -1/-2/-3/-4 -> C/E/K/P 找，也支持
+                       ihc/ 或 ihc_reg/ 下的 *_to_<HE名>.tiff）
+IHC dat (.dat):       回车（自动找 ../ihc_dat/<IHC名>[_warped].dat）
 输出目录:              回车（默认 <数据目录>/out/<HE名>）
 坐标:                  一行一个，支持 13000,5000 或 1.13000,5000
                        粘贴完，最后按一次回车（出现空行）结束
@@ -63,7 +67,7 @@ IHC dat (.dat):       回车（自动找 ../ihc_dat/<IHC名>_warped.dat）
 `cut_patches.py` 内部调用 `batch_cut_he_ihc.py`，所以同样会：
 
 - 同一张切片只加载一次 dat
-- 自动推断 `_HER2/_ER/_KI67/_PR`
+- 自动推断 `_ER/_PR/_HER2/_KI67`
 - 输出新的文件名规范
 - 支持断点续跑
 
@@ -247,12 +251,12 @@ cd /media/linjiatai/086399513677BED7/zhang/tool
 out/
   2615446-1/
     2615446-1_he_tile_cx49497_cy19037_1000_m50_mpp0.5.tif
-    2615446-1_he_tile_cx49497_cy19037_1000_m50_mpp0.5_IHC_tile_HER2.tif
+    2615446-1_he_tile_cx49497_cy19037_1000_m50_mpp0.5_IHC_tile_ER.tif
     2615446-1_he_tile_cx49497_cy19037_1000_m50_mpp0.5_HE.geojson
-    2615446-1_he_tile_cx49497_cy19037_1000_m50_mpp0.5_IHC_HER2.geojson
+    2615446-1_he_tile_cx49497_cy19037_1000_m50_mpp0.5_IHC_ER.geojson
     2615446-1_he_tile_cx49497_cy19037_1000_m50_mpp0.5_ROI.geojson
     2615446-1_he_tile_cx49497_cy19037_1000_m50_mpp0.5_preview.png
-    2615446-1_he_tile_cx49497_cy19037_1000_m50_mpp0.5_IHC_tile_HER2_preview.png
+    2615446-1_he_tile_cx49497_cy19037_1000_m50_mpp0.5_IHC_tile_ER_preview.png
     2615446-1_he_tile_cx49497_cy19037_1000_m50_mpp0.5_meta.json
   ...
   .batch_state/
@@ -271,17 +275,17 @@ IHC 文件：<HE切片名>_he_tile_..._IHC_<染色>.<ext>
 染色后缀由 HE 切片名末尾编号决定：
 
 ```text
--1 -> _HER2
--2 -> _ER
--3 -> _KI67
--4 -> _PR
+-1 -> _ER
+-2 -> _PR
+-3 -> _HER2
+-4 -> _KI67
 ```
 
 例如 `2615446-2` 的 IHC tile 是：
 
 ```text
-2615446-2_he_tile_cx..._IHC_tile_ER.tif
-2615446-2_he_tile_cx..._IHC_ER.geojson
+2615446-2_he_tile_cx..._IHC_tile_PR.tif
+2615446-2_he_tile_cx..._IHC_PR.geojson
 ```
 
 IHC 文件名里不使用 IHC 自己的名字（如 `2615446-E`），只用对应的 HE 名。

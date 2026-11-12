@@ -2,12 +2,12 @@ import os, glob
 import tifffile
 from PIL import Image
 
-svs_dir = "/media/linjiatai/086399513677BED7/zhang/dataset/20260924_gd_he_ihc/re_reg"
-output_dir = "/media/linjiatai/086399513677BED7/zhang/dataset/20260924_gd_he_ihc/re_reg1"
+svs_dir = "/home/linjiatai/桌面/image_norigid/ihc_yuan"
+output_dir = "/home/linjiatai/桌面/image_norigid/ihc_yuan_thumbnail"
 max_side = 1024
 os.makedirs(output_dir, exist_ok=True)
 
-for f in glob.glob(os.path.join(svs_dir, "*.tiff")):
+for f in glob.glob(os.path.join(svs_dir, "*.tif")):
     name = os.path.splitext(os.path.basename(f))[0]
     out_path = os.path.join(output_dir, f"{name}_thumbnail.jpg")
     print(f"处理：{name}")

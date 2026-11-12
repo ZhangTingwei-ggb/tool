@@ -32,6 +32,15 @@
 
 坐标默认单位微米；如果是 level-0 像素，加 --center-unit px。
 
+输出默认分到四个子目录（不存在会自动创建）：
+
+    <out>/he/       HE tile .tif
+    <out>/ihc/      IHC tile .tif
+    <out>/he_geo/   HE GeoJSON
+    <out>/ihc_geo/  IHC GeoJSON
+
+要旧的全部放一个目录，加 --layout flat。
+
 只检查不切图：
     .venv/bin/python cut_patches.py ... --check
 
@@ -185,22 +194,45 @@ def ask_yes(prompt, default=True):
 
 
 IHC_LETTER = {"1": "C", "2": "E", "3": "K", "4": "P"}
+IHC_DIRS = ("ihc", "ihc_reg", "reg_ihc", "ihc_registered", "registered")
 
 
 def guess_ihc_wsi(he_wsi):
+    """在常见目录里找与 HE 配对的 IHC 图。
+
+    支持：
+      2615446-1 -> ihc/2615446-C_warped.tiff
+      2615223-2 -> ihc/2615223-P_to_2615223-2.tiff
+      2615223-2 -> ihc_reg/2615223-E.tiff
+    """
     p = pathlib.Path(he_wsi)
     m = re.search(r"-(\d)$", p.stem)
     if not m:
         return None
     letter = IHC_LETTER.get(m.group(1))
-    if not letter:
-        return None
-    root = p.parent.parent
     prefix = p.stem[:m.start()]
-    for cand in (prefix + letter, prefix + "-" + letter):
-        q = root / "ihc" / f"{cand}_warped.tiff"
-        if q.is_file():
-            return str(q)
+    root = p.parent.parent
+
+    exact = []
+    if letter:
+        exact += [f"{prefix}{letter}_warped.tiff",
+                  f"{prefix}-{letter}_warped.tiff",
+                  f"{prefix}{letter}.tiff",
+                  f"{prefix}-{letter}.tiff"]
+    patterns = [f"*_to_{p.stem}.tiff", f"*_to_{p.stem}_warped.tiff"]
+
+    for d in IHC_DIRS:
+        base = root / d
+        if not base.is_dir():
+            continue
+        for name in exact:
+            q = base / name
+            if q.is_file():
+                return str(q)
+        for pat in patterns:
+            hits = sorted(base.glob(pat))
+            if hits:
+                return str(hits[0])
     return None
 
 
@@ -217,8 +249,12 @@ def guess_ihc_dat(ihc_wsi):
         stem = name[:-len("_warped.tiff")]
     else:
         stem = p.stem
-    cand = p.parent.parent / "ihc_dat" / f"{stem}_warped.dat"
-    return str(cand) if cand.is_file() else None
+    base = p.parent.parent / "ihc_dat"
+    for cand in (f"{stem}_warped.dat", f"{stem}.dat"):
+        q = base / cand
+        if q.is_file():
+            return str(q)
+    return None
 
 
 def default_out_dir(he_wsi):
@@ -315,6 +351,7 @@ def run_one(args, he_wsi, he_dat, ihc_wsi, ihc_dat, out_dir,
             sys.executable, str(BATCH),
             "--config", csv_path,
             "--out-root", str(out_dir),
+            "--layout", str(args.layout),
             "--tile-size", str(args.tile_size),
             "--margin", str(args.margin),
             "--overflow", str(args.overflow),
@@ -405,6 +442,9 @@ def main():
     p.add_argument("--ihc-wsi", default=None, help="IHC 配准图 .tiff 路径")
     p.add_argument("--ihc-dat", default=None, help="IHC .dat 路径")
     p.add_argument("--out", default=None, help="输出目录")
+    p.add_argument("--layout", choices=["flat", "image"], default="image",
+                   help="输出布局：image（默认）= 分到 he/ihc/he_geo/"
+                        "ihc_geo 四个子目录；flat = 全放输出目录")
     p.add_argument("--slide-name", default=None,
                    help="输出文件名前缀；默认用 HE 文件名（不含扩展名）")
     p.add_argument("--coords", default=None,
