@@ -68,6 +68,7 @@ IHC dat (.dat):       回车（自动找 ../ihc_dat/<IHC名>[_warped].dat）
 
 - 同一张切片只加载一次 dat
 - 自动推断 `_ER/_PR/_HER2/_KI67`
+- 一并切出肿瘤 mask（二值 PNG），供 image_view 叠加显示
 - 输出新的文件名规范
 - 支持断点续跑
 
@@ -87,8 +88,16 @@ test/
   he_dat/     HE .dat
   ihc/        IHC *_warped.tiff
   ihc_dat/    IHC *_warped.dat
+  mask/       与 HE level-0 对齐的肿瘤类别图 <HE名>.tif（可选）
   out/        输出
 ```
+
+mask 是 uint8 类别图（0 背景 / 1 肿瘤 / 2 间质 / 3 小叶 / 4 坏死），
+level-0 尺寸与对应 HE SVS 完全一致。切片时只保留 class 1，输出二值
+`0/255` 的 `<stem>_mask.png`（image 布局在 `out/mask/`，flat 布局与 HE tile
+同目录）。找不到 mask 时只警告并跳过；加 `--no-mask-tile` 可显式关闭。
+CSV 里加 `mask_wsi` 列可指定其它 mask 路径；`cut_patches.py` 交互式运行时
+也会单独询问，回车即跳过。
 
 HE 末尾编号与 IHC 字母的配对：
 

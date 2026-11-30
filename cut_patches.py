@@ -32,13 +32,16 @@
 
 坐标默认单位微米；如果是 level-0 像素，加 --center-unit px。
 
-输出默认分到四个子目录（不存在会自动创建）：
+输出默认分到五个子目录（不存在会自动创建）：
 
     <out>/he/       HE tile .tif
     <out>/ihc/      IHC tile .tif
     <out>/he_geo/   HE GeoJSON
     <out>/ihc_geo/  IHC GeoJSON
+    <out>/mask/     肿瘤 mask .png（二值 0/255）
 
+mask 默认从 <数据根>/mask/<HE名>.tif 自动找；交互式运行时会单独问一句，
+直接回车表示跳过 mask。也可以用 --mask-wsi 指定。
 要旧的全部放一个目录，加 --layout flat。
 
 只检查不切图：
@@ -164,6 +167,19 @@ def prompt_path(label, default=None, must_exist=True):
         return str(p.resolve() if p.exists() else p)
 
 
+def prompt_optional_path(label, default=None):
+    """可选路径：回车（或无默认值时空回车）返回 None。"""
+    hint = f" [{default}]\n  回车跳过" if default else " [回车跳过]"
+    while True:
+        v = clean_path(input(f"{label}{hint}: "))
+        if not v:
+            return str(default).strip() if default else None
+        p = pathlib.Path(v).expanduser()
+        if p.is_file():
+            return str(p.resolve())
+        print("  文件不存在，请重新输入（或直接回车跳过）。")
+
+
 def prompt_coords():
     print("\n粘贴坐标，一行一个（支持 13000,5000 / 1.13000,5000）。")
     print("也可以直接拖一个坐标 .txt 文件进来。")
@@ -236,6 +252,20 @@ def guess_ihc_wsi(he_wsi):
     return None
 
 
+def guess_mask_wsi(he_wsi):
+    """推断与 HE 对齐的肿瘤 mask：优先 <root>/mask/<HE名>.tif。"""
+    p = pathlib.Path(he_wsi)
+    root = p.parent.parent
+    candidates = [
+        root / "mask" / f"{p.stem}.tif",
+        p.parent.parent.parent / "mask" / f"{p.stem}.tif",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
 def guess_he_dat(he_wsi):
     p = pathlib.Path(he_wsi)
     cand = p.parent.parent / "he_dat" / f"{p.stem}.dat"
@@ -283,17 +313,20 @@ def read_mpp(he_wsi):
 # 调用 batch_cut_he_ihc.py
 # ---------------------------------------------------------------------------
 def run_one(args, he_wsi, he_dat, ihc_wsi, ihc_dat, out_dir,
-            coords_text, interactive=False):
+            coords_text, mask_wsi=None, interactive=False):
     he_wsi = str(pathlib.Path(he_wsi).expanduser().resolve())
     he_dat = str(pathlib.Path(he_dat).expanduser().resolve())
     ihc_wsi = str(pathlib.Path(ihc_wsi).expanduser().resolve())
     ihc_dat = str(pathlib.Path(ihc_dat).expanduser().resolve())
     out_dir = pathlib.Path(out_dir).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    if mask_wsi:
+        mask_wsi = str(pathlib.Path(mask_wsi).expanduser().resolve())
 
     for label, p in (("HE WSI", he_wsi), ("HE dat", he_dat),
-                     ("IHC WSI", ihc_wsi), ("IHC dat", ihc_dat)):
-        if not pathlib.Path(p).is_file():
+                     ("IHC WSI", ihc_wsi), ("IHC dat", ihc_dat),
+                     ("肿瘤 mask", mask_wsi)):
+        if p and not pathlib.Path(p).is_file():
             print(f"[ERROR] {label} 不存在：{p}")
             return 2
 
@@ -314,6 +347,7 @@ def run_one(args, he_wsi, he_dat, ihc_wsi, ihc_dat, out_dir,
     print(f"HE dat: {he_dat}")
     print(f"IHC  : {ihc_wsi}")
     print(f"IHC dat: {ihc_dat}")
+    print(f"肿瘤 mask: {mask_wsi or '无（本次不切 mask）'}")
     print(f"输出 : {out_dir}")
     print(f"切片 : {slide}")
     print(f"patch: {len(coords)} 个")
@@ -331,7 +365,7 @@ def run_one(args, he_wsi, he_dat, ihc_wsi, ihc_dat, out_dir,
             writer = csv.DictWriter(
                 f, fieldnames=["slide", "index", "x_um", "y_um",
                                "he_wsi", "he_dat", "ihc_wsi", "ihc_dat",
-                               "out_dir"]
+                               "mask_wsi", "out_dir"]
             )
             writer.writeheader()
             for i, (x, y) in enumerate(coords, 1):
@@ -344,6 +378,7 @@ def run_one(args, he_wsi, he_dat, ihc_wsi, ihc_dat, out_dir,
                     "he_dat": he_dat,
                     "ihc_wsi": ihc_wsi,
                     "ihc_dat": ihc_dat,
+                    "mask_wsi": mask_wsi or "",
                     "out_dir": str(out_dir),
                 })
 
@@ -365,6 +400,8 @@ def run_one(args, he_wsi, he_dat, ihc_wsi, ihc_dat, out_dir,
             cmd.append("--no-preview")
         if args.no_ihc_tile:
             cmd.append("--no-ihc-tile")
+        if args.no_mask_tile:
+            cmd.append("--no-mask-tile")
         if args.ihc_points:
             cmd.append("--ihc-points")
         if args.force:
@@ -422,10 +459,14 @@ def interactive_loop(args):
         )
         default_out = args.out or str(default_out_dir(he_wsi))
         out_dir = prompt_path("输出目录", default=default_out, must_exist=False)
+        mask_wsi = prompt_optional_path(
+            "肿瘤 mask (.tif，回车跳过)",
+            default=args.mask_wsi or guess_mask_wsi(he_wsi),
+        )
         coords_text = prompt_coords()
         rc = run_one(
             args, he_wsi, he_dat, ihc_wsi, ihc_dat, out_dir,
-            coords_text, interactive=True,
+            coords_text, mask_wsi=mask_wsi, interactive=True,
         )
         first = False
         if not ask_yes("\n继续处理下一张？[y/N]: ", default=False):
@@ -441,6 +482,8 @@ def main():
     p.add_argument("--he-dat", default=None, help="HE .dat 路径")
     p.add_argument("--ihc-wsi", default=None, help="IHC 配准图 .tiff 路径")
     p.add_argument("--ihc-dat", default=None, help="IHC .dat 路径")
+    p.add_argument("--mask-wsi", default=None,
+                   help="肿瘤 mask .tif 路径；不填则自动找 <数据根>/mask/<HE名>.tif")
     p.add_argument("--out", default=None, help="输出目录")
     p.add_argument("--layout", choices=["flat", "image"], default="image",
                    help="输出布局：image（默认）= 分到 he/ihc/he_geo/"
@@ -461,6 +504,7 @@ def main():
     p.add_argument("--skip-validation", action="store_true")
     p.add_argument("--no-preview", action="store_true")
     p.add_argument("--no-ihc-tile", action="store_true")
+    p.add_argument("--no-mask-tile", action="store_true")
     p.add_argument("--ihc-points", action="store_true")
     p.add_argument("--force", action="store_true")
     p.add_argument("--check", action="store_true", help="只检查路径和坐标")
@@ -507,8 +551,9 @@ def main():
         print("路径已就绪，下面粘贴坐标。")
         coords_text = prompt_coords()
     out_dir = a.out or str(default_out_dir(he_wsi))
+    mask_wsi = a.mask_wsi or guess_mask_wsi(he_wsi)
     return run_one(a, he_wsi, he_dat, ihc_wsi, ihc_dat, out_dir,
-                   coords_text)
+                   coords_text, mask_wsi=mask_wsi)
 
 
 if __name__ == "__main__":

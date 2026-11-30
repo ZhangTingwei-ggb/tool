@@ -38,8 +38,16 @@ qupath_manual_register.py 的裁图 / GeoJSON / 预览逻辑。
   # 断点续跑：已经成功的 tile 会自动跳过；要强制重跑加 --force
   .venv/bin/python batch_cut_he_ihc.py
 
+切 tile 时会一并裁出对应的肿瘤 mask：
+  mask 源默认 <data-root>/mask/<HE stem>.tif（与 HE level-0 对齐的 uint8
+  类别图：0 背景 / 1 肿瘤 / 2 间质 / 3 小叶 / 4 坏死），只保留 class 1，
+  输出二值 0/255 的 PNG：<stem>_mask.png。
+  也可以在 CSV 配置里用 mask_wsi 列指定其它 mask 路径。
+  找不到 mask 时只警告并跳过，不影响 HE/IHC tile；加 --no-mask-tile 可显式关闭。
+
 输出：
   <out-root>/<HE stem>/<HE stem>_he_tile_...[_IHC_tile_<marker>].{tif,...}
+  <out-root>/<HE stem>/<HE stem>_he_tile_..._mask.png    肿瘤二值 mask
   <out-root>/.batch_state/...   每个 tile 的完成标记和日志
   <out-root>/tile_index.csv     全部坐标、输出文件和状态
 """
@@ -75,11 +83,13 @@ PAIR_LETTER = {"1": "C", "2": "E", "3": "K", "4": "P"}
 # HE 末尾编号 -> IHC 染色后缀
 # -1=ER, -2=PR, -3=HER2, -4=KI67
 STAIN_SUFFIX = {"1": "_ER", "2": "_PR", "3": "_HER2", "4": "_KI67"}
-# 输出布局：flat=全部放输出根目录；image=分到 he/ihc/he_geo/ihc_geo 四个子目录
+# 输出布局：flat=全部放输出根目录；image=分到 he/ihc/he_geo/ihc_geo/mask 子目录
 LAYOUT_SUBDIRS = {"he": "he", "ihc": "ihc",
-                  "he_geo": "he_geo", "ihc_geo": "ihc_geo"}
+                  "he_geo": "he_geo", "ihc_geo": "ihc_geo",
+                  "mask": "mask"}
 # 处理逻辑变化时递增，旧的 .batch_state 标记会自动失效并重跑。
-STATE_VERSION = 3
+# 4 = 增加肿瘤 mask tile；旧 tile 会重新生成以补齐 mask。
+STATE_VERSION = 4
 
 # HE 切片末尾编号 -> IHC 染色字母
 # 每张 HE 的 15 个 tile 中心，单位微米，键是原坐标表里的序号。
@@ -377,6 +387,8 @@ def resolve_slide(he_stem, data_root, overrides=None):
         ),
         "ihc_dat": _resolve_path(ov.get("ihc_dat"), data_root, "ihc_dat",
                                  f"{ihc_stem}_warped.dat"),
+        "mask_wsi": _resolve_path(ov.get("mask_wsi"), data_root, "mask",
+                                  f"{he_stem}.tif"),
     }
 
 
@@ -397,7 +409,8 @@ def load_patch_config(path, data_root):
     """读取 CSV 配置。
 
     列名（大小写不敏感）：
-      slide,index,x_um,y_um[,he_wsi,he_dat,ihc_wsi,ihc_dat,ihc_stem,out_dir]
+      slide,index,x_um,y_um[,he_wsi,he_dat,ihc_wsi,ihc_dat,ihc_stem,
+      mask_wsi,out_dir]
 
     - 一行一个 patch；每张切片的行数就是 patch 数。
     - index 可省略，省略时按该切片出现顺序编号 1..N。
@@ -439,7 +452,7 @@ def load_patch_config(path, data_root):
                 used.add(idx)
             ov = {}
             for key in ("he_wsi", "he_dat", "ihc_wsi", "ihc_dat",
-                        "ihc_stem", "out_dir"):
+                        "ihc_stem", "mask_wsi", "out_dir"):
                 val = row.get(key)
                 if val not in (None, ""):
                     ov[key] = val
@@ -588,6 +601,64 @@ class IhcReader:
             pass
 
 
+class MaskReader:
+    """读取与 HE level-0 对齐的组织类别图，只保留肿瘤 class 1。
+
+    默认 mask（<data-root>/mask/<HE stem>.tif）是 uint8 的 5 级金字塔，
+    level-0 尺寸与 HE SVS 完全一致，所以直接复用 HE tile 的像素几何裁切，
+    不需要额外配准。输出是 0/255 的二图，背景全黑，NaN/越界补 0。
+    """
+
+    def __init__(self, path, he_base_w, he_base_h):
+        self.path = str(path)
+        ext = pathlib.Path(self.path).suffix.lower()
+        self.tf = None
+        if ext in (".tif", ".tiff"):
+            self.tf = tifffile.TiffFile(self.path)
+            z = zarr.open(self.tf.aszarr(), mode="r")
+            if not hasattr(z, "shape") and hasattr(z, "keys"):
+                keys = list(z.keys())
+                z = z["0"] if "0" in keys else z[keys[0]]
+            self.z = z
+            self.h, self.w = int(z.shape[0]), int(z.shape[1])
+        else:
+            arr = cv2.imread(self.path, cv2.IMREAD_UNCHANGED)
+            if arr is None:
+                raise ValueError(f"无法读取 mask：{self.path}")
+            if arr.ndim == 3:
+                arr = arr[..., 0]
+            self.z = arr
+            self.h, self.w = int(arr.shape[0]), int(arr.shape[1])
+        self.rx = self.w / float(he_base_w)
+        self.ry = self.h / float(he_base_h)
+
+    def read(self, he_x0, he_y0, he_w, he_h):
+        ix0 = int(round(he_x0 * self.rx))
+        iy0 = int(round(he_y0 * self.ry))
+        iw_req = max(1, int(round(he_w * self.rx)))
+        ih_req = max(1, int(round(he_h * self.ry)))
+        canvas = np.zeros((ih_req, iw_req), dtype=np.uint8)
+        sx0, sy0 = max(0, ix0), max(0, iy0)
+        sx1, sy1 = min(self.w, ix0 + iw_req), min(self.h, iy0 + ih_req)
+        if sx1 > sx0 and sy1 > sy0:
+            arr = np.asarray(self.z[sy0:sy1, sx0:sx1])
+            if arr.ndim == 3:
+                arr = arr[..., 0]
+            canvas[sy0 - iy0:sy1 - iy0, sx0 - ix0:sx1 - ix0] = arr
+        if (ih_req, iw_req) != (he_h, he_w):
+            # 类别图缩放必须用最近邻，否则会把背景/肿瘤插值出中间值。
+            canvas = cv2.resize(canvas, (he_w, he_h),
+                                interpolation=cv2.INTER_NEAREST)
+        return (canvas == 1).astype(np.uint8) * 255
+
+    def close(self):
+        if self.tf is not None:
+            try:
+                self.tf.close()
+            except Exception:
+                pass
+
+
 # ---------------------------------------------------------------------------
 # QuPath 校验：一次进程校验一批 GeoJSON
 # ---------------------------------------------------------------------------
@@ -657,14 +728,37 @@ class QpValidator:
             if "QP_VALIDATE" in line:
                 seen += 1
                 self.log("      " + line)
-        if r.returncode != 0:
-            tail = "\n".join(r.stdout.splitlines()[-20:])
-            raise RuntimeError(f"QuPath 校验失败：\n{tail}")
-        if seen != len(paths):
-            tail = "\n".join(r.stdout.splitlines()[-20:])
+        if r.returncode != 0 or seen != len(paths):
+            detail = self._failure_detail(r)
+            if r.returncode != 0:
+                raise RuntimeError(f"QuPath 校验失败：\n{detail}")
             raise RuntimeError(
-                f"QuPath 校验未返回全部结果（{seen}/{len(paths)}）：\n{tail}"
+                f"QuPath 校验未返回全部结果（{seen}/{len(paths)}）：\n{detail}"
             )
+
+    @staticmethod
+    def _failure_detail(r):
+        """把退出码和（可能为空的）输出都写进报错，方便区分启动崩溃和校验不通过。"""
+        lines = r.stdout.splitlines()
+        detail = [f"退出码={r.returncode}"]
+        if r.returncode < 0:
+            # Unix 下子进程被信号杀死时 returncode 为负，例如 -11 = SIGSEGV（段错误）
+            sig = "未知信号"
+            try:
+                import signal
+                sig = signal.Signals(-r.returncode).name
+            except (ValueError, AttributeError):
+                pass
+            detail.append(
+                f"进程被信号终止（{sig}）：通常是 QuPath 启动阶段就崩溃，"
+                "尚未执行到 GeoJSON 校验"
+            )
+        if not r.stdout.strip():
+            detail.append("stdout 为空（无任何输出，符合启动即崩溃的特征）")
+        else:
+            detail.append(f"stdout 共 {len(lines)} 行，末尾 {min(20, len(lines))} 行：")
+            detail.append("\n".join(lines[-20:]))
+        return "\n".join(detail)
 
     def close(self):
         for p in (self.tmp, self.list_tmp):
@@ -678,7 +772,7 @@ class QpValidator:
 # ---------------------------------------------------------------------------
 # 单个 tile：复用 qupath_manual_register.py 的 GeoJSON / TIFF / 预览逻辑
 # ---------------------------------------------------------------------------
-def process_tile(he, ihc, he_info, ihc_info, g, args, paths, out_dir,
+def process_tile(he, ihc, mask, he_info, ihc_info, g, args, paths, out_dir,
                  tile_index, center_um, validator, log):
     t0 = time.time()
     cx_um, cy_um = center_um
@@ -705,12 +799,20 @@ def process_tile(he, ihc, he_info, ihc_info, g, args, paths, out_dir,
         log(f"    IHC base {ihc.w}x{ihc.h}, "
             f"scale to HE ({ihc.rx:.6f},{ihc.ry:.6f})")
 
+    # 肿瘤 mask：与 HE 共用同一套 level-0 像素几何，类别图缩放用最近邻。
+    mask_tile = None
+    if mask is not None and not getattr(args, "no_mask_tile", False):
+        mask_tile = mask.read(g["x0"], g["y0"], g["base_w"], g["base_h"])
+
     if (out_w, out_h) != (g["base_w"], g["base_h"]):
         interp = cv2.INTER_AREA if out_w < g["base_w"] else cv2.INTER_LINEAR
         tile = cv2.resize(tile, (out_w, out_h), interpolation=interp)
         if ihc_tile is not None:
             ihc_tile = cv2.resize(ihc_tile, (out_w, out_h),
                                   interpolation=interp)
+        if mask_tile is not None:
+            mask_tile = cv2.resize(mask_tile, (out_w, out_h),
+                                   interpolation=cv2.INTER_NEAREST)
     log(f"    output mpp={out_mpp:g}, scale={g['out_scale']:.6f}, "
         f"canvas={out_w}x{out_h}")
 
@@ -770,6 +872,12 @@ def process_tile(he, ihc, he_info, ihc_info, g, args, paths, out_dir,
     tif_path = dirs["he"] / f"{stem}.tif"
     ihc_tif_path = ((dirs["ihc"] / f"{stem}_IHC_tile{stain}.tif")
                     if ihc_tile is not None else None)
+    mask_png = None
+    if mask_tile is not None:
+        mask_png = dirs["mask"] / f"{stem}_mask.png"
+        if not cv2.imwrite(str(mask_png), mask_tile):
+            raise RuntimeError(f"写入 mask 失败：{mask_png}")
+        log(f"    {mask_png.name}  ({int((mask_tile > 0).sum())} 肿瘤像素)")
     meta = {
         "he_wsi": str(paths["he_wsi"].resolve()),
         "he_dat": str(paths["he_dat"].resolve()),
@@ -810,6 +918,12 @@ def process_tile(he, ihc, he_info, ihc_info, g, args, paths, out_dir,
         "ihc_tile_file": str(ihc_tif_path.resolve()) if ihc_tif_path else None,
         "ihc_base_w": ihc.w, "ihc_base_h": ihc.h,
         "ihc_to_he_scale": [ihc.rx, ihc.ry],
+        "mask_wsi": (str(paths["mask_wsi"].resolve())
+                     if paths["mask_wsi"] and paths["mask_wsi"].is_file()
+                     else None),
+        "mask_tile_file": str(mask_png.resolve()) if mask_png else None,
+        "mask_class": 1,
+        "mask_encoding": "binary 0/255 PNG, tumor class=1",
     }
     nlev = qmr._write_pyramid(str(tif_path), tile, out_mpp, meta)
     meta["pyramid_levels"] = nlev
@@ -847,6 +961,8 @@ def process_tile(he, ihc, he_info, ihc_info, g, args, paths, out_dir,
         expected.append(meta_path)
     if ihc_tif_path is not None:
         expected.append(ihc_tif_path)
+    if mask_png is not None:
+        expected.append(mask_png)
     if png is not None:
         expected.append(png)
         if ihc_tile is not None:
@@ -887,6 +1003,7 @@ def signature(args, paths, tile_index):
         "simplify": float(args.simplify),
         "ihc_points": bool(args.ihc_points),
         "no_ihc_tile": bool(args.no_ihc_tile),
+        "no_mask_tile": bool(getattr(args, "no_mask_tile", False)),
         "no_preview": bool(args.no_preview),
         "validate": not bool(args.skip_validation),
         "files": {
@@ -894,6 +1011,7 @@ def signature(args, paths, tile_index):
             "he_dat": fsize(paths["he_dat"]),
             "ihc_wsi": fsize(paths["ihc_wsi"]),
             "ihc_dat": fsize(paths["ihc_dat"]),
+            "mask_wsi": fsize(paths["mask_wsi"]),
         },
     }
 
@@ -997,6 +1115,20 @@ def check_inputs(args):
                 print(f"  [ERROR] 缺少 {key}: {p}")
             else:
                 print(f"  {key:8s}: {p.name}  ({p.stat().st_size / 1e6:.0f} MB)")
+        mask_path = paths["mask_wsi"]
+        mask_explicit = bool(
+            (args.path_overrides or {}).get(he_stem, {}).get("mask_wsi")
+        )
+        if mask_path.is_file():
+            print(f"  mask     : {mask_path.name}  "
+                  f"({mask_path.stat().st_size / 1e6:.0f} MB)")
+        elif mask_explicit:
+            msg = f"缺少指定的 mask：{mask_path}"
+            errors.append(msg)
+            print(f"  [ERROR] {msg}")
+        else:
+            warnings.append(f"{he_stem}: 没找到 mask {mask_path}，该切片将跳过 mask tile")
+            print(f"  [WARN] 没找到 mask：{mask_path}（将跳过 mask tile）")
         if not paths["he_wsi"].is_file():
             continue
         slide = openslide.OpenSlide(str(paths["he_wsi"]))
@@ -1062,7 +1194,9 @@ def print_dry_run(args):
         s = openslide.OpenSlide(str(paths["he_wsi"]))
         mpp = he_mpp(s)
         s.close()
-        print(f"\n{he_stem}  ({paths['ihc_stem']})")
+        mask_note = ("mask=" + paths["mask_wsi"].name
+                     if paths["mask_wsi"].is_file() else "mask=无")
+        print(f"\n{he_stem}  ({paths['ihc_stem']}, {mask_note})")
         for idx in selected_indices(args, he_stem):
             x_um, y_um = args.coords[he_stem][idx]
             g = tile_geometry(x_um, y_um, mpp, args.tile_size,
@@ -1074,7 +1208,7 @@ def print_dry_run(args):
                   f"({g['cx']:>6},{g['cy']:>6}) px  {stem}")
     print(f"\n共 {n} 个 tile，输出根目录：{out_root}")
     if getattr(args, "layout", "flat") == "image":
-        print("输出布局：he/  ihc/  he_geo/  ihc_geo/")
+        print("输出布局：he/  ihc/  he_geo/  ihc_geo/  mask/")
 
 
 # ---------------------------------------------------------------------------
@@ -1175,8 +1309,9 @@ def run(args):
                     counts["failed"] += 1
                     failed.append(f"{he_stem} #{idx}: {ex}")
                 continue
-            missing = [p for p in paths.values() if isinstance(p, pathlib.Path)
-                       and not p.is_file()]
+            # mask 是可选的（找不到就跳过），不能当作阻断条件。
+            required = ("he_wsi", "he_dat", "ihc_wsi", "ihc_dat")
+            missing = [paths[k] for k in required if not paths[k].is_file()]
             if missing:
                 msg = "缺少文件：" + ", ".join(str(p) for p in missing)
                 log(f"[ERROR] {msg}")
@@ -1244,6 +1379,7 @@ def run(args):
 
             he = None
             ihc = None
+            mask = None
             he_info = ihc_info = None
             try:
                 he = HeReader(paths["he_wsi"])
@@ -1267,6 +1403,19 @@ def run(args):
                 log(f"  IHC TIFF {ihc.w}x{ihc.h}, "
                     f"scale={ihc.rx:.6f},{ihc.ry:.6f}, "
                     f"打开 {_fmt_secs(time.time() - t)}")
+
+                if (not getattr(args, "no_mask_tile", False)
+                        and paths["mask_wsi"].is_file()):
+                    t = time.time()
+                    try:
+                        mask = MaskReader(paths["mask_wsi"], he.w, he.h)
+                    except Exception as ex:
+                        log(f"[WARN] 加载 mask 失败，跳过 mask tile：{ex}")
+                        mask = None
+                    else:
+                        log(f"  肿瘤 mask {mask.w}x{mask.h}, "
+                            f"scale={mask.rx:.6f},{mask.ry:.6f}, "
+                            f"打开 {_fmt_secs(time.time() - t)}")
             except Exception as ex:
                 log(f"[ERROR] 打开/加载失败：{ex}")
                 log(traceback.format_exc())
@@ -1282,7 +1431,7 @@ def run(args):
                     })
                     counts["failed"] += 1
                     failed.append(f"{he_stem} #{idx}: {ex}")
-                for obj in (he, ihc):
+                for obj in (he, ihc, mask):
                     if obj is not None:
                         obj.close()
                 continue
@@ -1315,7 +1464,7 @@ def run(args):
                     log(f"        {stem}")
                     try:
                         result = process_tile(
-                            he, ihc, he_info, ihc_info, g, args,
+                            he, ihc, mask, he_info, ihc_info, g, args,
                             paths, out_dir, idx, (x_um, y_um),
                             validator, log,
                         )
@@ -1361,13 +1510,13 @@ def run(args):
                 if args.stop_on_error:
                     raise
             finally:
-                for obj in (he, ihc):
+                for obj in (he, ihc, mask):
                     try:
                         if obj is not None:
                             obj.close()
                     except Exception:
                         pass
-                he = ihc = None
+                he = ihc = mask = None
                 he_info = ihc_info = None
                 gc.collect()
                 try:
@@ -1413,7 +1562,7 @@ def main():
                         "he/ihc/he_geo/ihc_geo 四个子目录")
     p.add_argument("--config", default=None,
                    help="CSV 配置：slide,index,x_um,y_um[,he_wsi,he_dat,"
-                        "ihc_wsi,ihc_dat,ihc_stem,out_dir]；一行一个 patch")
+                        "ihc_wsi,ihc_dat,ihc_stem,mask_wsi,out_dir]；一行一个 patch")
     p.add_argument("--only", default=None,
                    help="只跑这些切片，逗号分隔，支持子串，如 2616225-3-1,2616167-16")
     p.add_argument("--tile", default=None,
@@ -1438,6 +1587,9 @@ def main():
                    help="不生成预览 PNG")
     p.add_argument("--no-ihc-tile", action="store_true",
                    help="不输出 IHC tile")
+    p.add_argument("--no-mask-tile", action="store_true",
+                   help="不输出肿瘤 mask tile（默认切 <data-root>/mask/"
+                        "<HE名>.tif 的 class 1）")
     p.add_argument("--skip-validation", action="store_true",
                    help="跳过 QuPath headless 校验（会快很多）")
     p.add_argument("--qupath-bin", default=DEFAULT_QPATH_BIN,
