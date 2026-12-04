@@ -72,6 +72,15 @@ IHC dat (.dat):       回车（自动找 ../ihc_dat/<IHC名>[_warped].dat）
 - 输出新的文件名规范
 - 支持断点续跑
 
+切割成功后会自动调用 `ihc_dab_match.py` 做 HE 肿瘤细胞筛选 + IHC DAB
+阳性判定（默认参数：`--match-mode he-first`、`--dab-threshold 0.02`、
+`--max-dist 20`、`--min-score 0.25`）。`he_geo/`、`ihc_geo/` 里最终
+留下的是判定后的 GeoJSON；原始配准 GeoJSON 会先备份到
+`<out>/raw_geojson/he_geo/` 和 `<out>/raw_geojson/ihc_geo/`。
+续跑时若 GeoJSON 已是判定版则自动跳过，不会把判定结果再次备份。
+只有 `image` 布局、输出 IHC tile 且不是 `--ihc-points` 时才判定；
+`--check`、`--dry-run`、`--layout flat`、`--no-ihc-tile` 时跳过。
+
 ## 1. 数据目录
 
 默认数据根目录：

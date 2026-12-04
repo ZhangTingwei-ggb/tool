@@ -44,6 +44,16 @@ mask 默认从 <数据根>/mask/<HE名>.tif 自动找；交互式运行时会单
 直接回车表示跳过 mask。也可以用 --mask-wsi 指定。
 要旧的全部放一个目录，加 --layout flat。
 
+切割完成后会自动执行 HE 肿瘤细胞筛选 + IHC DAB 阳性判定（参数沿用
+ihc_dab_match.py 的默认值），因此 he_geo/ 和 ihc_geo/ 里最终留下的是
+判定后的 GeoJSON；覆盖前的原始配准 GeoJSON 备份到：
+
+    <out>/raw_geojson/he_geo/    原始 HE GeoJSON
+    <out>/raw_geojson/ihc_geo/   原始 IHC GeoJSON
+
+其它输出（HE/IHC tif、mask、预览、meta）保持不变。只有 image 布局
+且输出了 IHC tile（且不是 --ihc-points）时才会执行判定；否则跳过。
+
 只检查不切图：
     .venv/bin/python cut_patches.py ... --check
 
@@ -55,9 +65,11 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -66,6 +78,9 @@ import openslide
 
 HERE = pathlib.Path(__file__).resolve().parent
 BATCH = HERE / "batch_cut_he_ihc.py"
+JUDGE = HERE / "ihc_dab_match.py"
+RAW_GEO_DIR = "raw_geojson"
+JUDGE_MARK = ".judge_state.json"
 DEFAULT_QPATH = "/home/linjiatai/QuPath/QuPath/bin/QuPath"
 
 
@@ -310,6 +325,108 @@ def read_mpp(he_wsi):
 
 
 # ---------------------------------------------------------------------------
+# 切割后判定：HE 肿瘤细胞筛选 + IHC DAB 阳性
+# ---------------------------------------------------------------------------
+def _geo_stat(path):
+    try:
+        st = path.stat()
+        return [st.st_size, st.st_mtime_ns]
+    except OSError:
+        return None
+
+
+def _geo_pairs(out_dir):
+    """按 ihc_dab_match.py 的命名规则配对 (IHC geojson, HE geojson)。"""
+    he_geo_dir = pathlib.Path(out_dir) / "he_geo"
+    ihc_geo_dir = pathlib.Path(out_dir) / "ihc_geo"
+    pairs = []
+    if ihc_geo_dir.is_dir():
+        for f in sorted(ihc_geo_dir.glob("*.geojson")):
+            stem = f.name[:-len(".geojson")]
+            if "_IHC_" not in stem:
+                continue
+            base = stem.rsplit("_IHC_", 1)[0]
+            pairs.append((f, he_geo_dir / f"{base}_HE.geojson"))
+    return pairs
+
+
+def judge_outputs(out_dir):
+    """覆盖 he_geo/、ihc_geo/ 中的 GeoJSON 为判定后版本，原始版先备份。
+
+    用 .judge_state.json 记录判定后各 IHC GeoJSON 的大小/mtime：
+    - 文件状态一致 => 已是判定版，续跑时不重复备份；
+    - 文件状态变了 => 切割过程重新生成了原始 GeoJSON，先备份再判定。
+    """
+    out_dir = pathlib.Path(out_dir)
+    mark_path = out_dir / JUDGE_MARK
+    pairs = _geo_pairs(out_dir)
+    if not pairs:
+        print("[WARN] 未找到 IHC GeoJSON，跳过 DAB 判定")
+        return 0
+
+    try:
+        mark = json.loads(mark_path.read_text(encoding="utf-8"))
+        if not isinstance(mark, dict):
+            mark = {}
+    except Exception:
+        mark = {}
+
+    fresh = [(ihc, he) for ihc, he in pairs
+             if mark.get(ihc.name) != _geo_stat(ihc)]
+    if not fresh:
+        print("[跳过] GeoJSON 已是判定后版本，原始备份在 "
+              f"{out_dir / RAW_GEO_DIR}")
+        return 0
+
+    for ihc_gj, he_gj in fresh:
+        for src, sub in ((ihc_gj, "ihc_geo"), (he_gj, "he_geo")):
+            if not src.is_file():
+                continue
+            dst = out_dir / RAW_GEO_DIR / sub / src.name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+    print(f"\n判定：原始配准 GeoJSON 备份到 {out_dir / RAW_GEO_DIR}")
+
+    cmd = [
+        sys.executable, str(JUDGE),
+        "--root", str(out_dir),
+        "--he-dir", str(out_dir / "he"),
+        "--ihc-dir", str(out_dir / "ihc"),
+        "--he-geo-dir", str(out_dir / "he_geo"),
+        "--ihc-geo-dir", str(out_dir / "ihc_geo"),
+        "--output-dir", str(out_dir),
+        # 参数与 ihc_dab_match.py 默认值一致，显式写死避免默认值变动。
+        "--match-mode", "he-first",
+        "--dab-threshold", "0.02",
+        "--max-dist", "20",
+        "--w-dist", "0.5",
+        "--w-overlap", "0.5",
+        "--min-overlap", "0",
+        "--min-score", "0.25",
+        "--cluster-pos-mode", "max",
+        "--ihc-pos-name", "IHC: Positive",
+        "--he-pos-name", "HE: Positive",
+    ]
+    print("执行 HE 肿瘤细胞筛选 + IHC DAB 阳性判定 ...")
+    sys.stdout.flush()
+    rc = subprocess.run(cmd).returncode
+    if rc != 0:
+        print(f"[ERROR] 判定失败，返回码 {rc}；原始 GeoJSON 已备份，可直接重跑")
+        return rc
+
+    for ihc_gj, _ in pairs:
+        st = _geo_stat(ihc_gj)
+        if st is not None:
+            mark[ihc_gj.name] = st
+    tmp = mark_path.parent / (mark_path.name + ".tmp")
+    tmp.write_text(json.dumps(mark, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, mark_path)
+    print(f"判定完成：he_geo/、ihc_geo/ 已是判定后版本；"
+          f"原始备份在 {out_dir / RAW_GEO_DIR}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # 调用 batch_cut_he_ihc.py
 # ---------------------------------------------------------------------------
 def run_one(args, he_wsi, he_dat, ihc_wsi, ihc_dat, out_dir,
@@ -414,6 +531,17 @@ def run_one(args, he_wsi, he_dat, ihc_wsi, ihc_dat, out_dir,
         print()
         sys.stdout.flush()
         rc = subprocess.run(cmd).returncode
+        judged = False
+        if rc == 0 and not args.check and not args.dry_run:
+            if args.layout != "image":
+                print("\n[跳过判定] 需要 image 布局（--layout image）")
+            elif args.no_ihc_tile:
+                print("\n[跳过判定] --no-ihc-tile：没有 IHC tile 图无法测 DAB")
+            elif args.ihc_points:
+                print("\n[跳过判定] --ihc-points：IHC 是点不是多边形，无法判定")
+            else:
+                rc = judge_outputs(out_dir)
+                judged = rc == 0
         if rc == 0:
             if args.check:
                 print("\n检查完成。")
@@ -421,10 +549,13 @@ def run_one(args, he_wsi, he_dat, ihc_wsi, ihc_dat, out_dir,
                 print("\n预览完成。")
             else:
                 print(f"\n完成。输出目录：{out_dir}")
+                if judged:
+                    print(f"he_geo/、ihc_geo/ 为判定后版本；"
+                          f"原始配准 GeoJSON 备份在 {out_dir / RAW_GEO_DIR}")
                 print(f"索引：{out_dir / 'tile_index.csv'}")
                 print(f"日志：{out_dir / '.batch_state' / 'batch.log'}")
         else:
-            print(f"\n[ERROR] 切割失败，返回码 {rc}")
+            print(f"\n[ERROR] 切割或判定失败，返回码 {rc}")
         return rc
     finally:
         try:
@@ -515,6 +646,8 @@ def main():
 
     if not BATCH.is_file():
         raise SystemExit(f"找不到批量脚本：{BATCH}")
+    if not JUDGE.is_file():
+        raise SystemExit(f"找不到判定脚本：{JUDGE}")
     if a.tile_size <= 0 or a.margin < 0 or a.overflow < 0:
         p.error("--tile-size 必须 >0，--margin/--overflow 必须 >=0")
     if a.out_mpp <= 0:

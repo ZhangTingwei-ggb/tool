@@ -63,13 +63,13 @@ QuPath 里仍然全绿/全红。默认行为：阳性细胞的 classification.na
 常用命令
   # 先 dry-run 看会处理哪些 patch / 阳性概况
   /home/linjiatai/miniforge3/envs/core/bin/python ihc_dab_match.py \
-      --root /media/linjiatai/086399513677BED7/zhang/dataset/20260924_gd_he_ihc/test2/image \
+      --root /media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/test3/image2 \
       --dry-run
       
       
   # 正式运行
 /home/linjiatai/miniforge3/envs/core/bin/python ihc_dab_match.py \
-    --root /media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/test3/image \
+    --root /media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/test4/image1 \
     --dab-threshold 0.015
 
     

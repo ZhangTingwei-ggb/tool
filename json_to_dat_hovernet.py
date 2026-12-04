@@ -49,13 +49,13 @@ import joblib
 import numpy as np
 
 DEFAULT_JSON_DIR = pathlib.Path(
-    "/media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/test4/he_dat"
+    "/media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/5.he_tumur_seg/json"
 )
 DEFAULT_WSI_DIR = pathlib.Path(
-    "/media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/test4/he"
+    "/media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/1.he"
 )
 DEFAULT_OUT_DIR = pathlib.Path(
-    "/media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/test4/he_dat"
+    "/media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/5.he_tumur_seg/dat"
 )
 
 EXTENSIONS = (".svs",)
