@@ -628,8 +628,8 @@ def main():
     p.add_argument("--center-unit", choices=["um", "px"], default="um",
                    help="坐标单位：um（默认）或 level-0 像素")
     p.add_argument("--tile-size", type=int, default=1000)
-    p.add_argument("--margin", type=int, default=50)
-    p.add_argument("--overflow", type=int, default=50)
+    p.add_argument("--margin", type=int, default=0)
+    p.add_argument("--overflow", type=int, default=0)
     p.add_argument("--out-mpp", type=float, default=0.5)
     p.add_argument("--simplify", type=float, default=0.5)
     p.add_argument("--skip-validation", action="store_true")

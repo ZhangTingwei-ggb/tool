@@ -40,6 +40,9 @@
 
 只改 classification.color / name（he-first 模式还会删除未匹配 HE 的 IHC 细胞，
 即从输出 IHC GeoJSON 中移除对应 feature）；不修改保留细胞的形状、坐标及其它属性。
+--viewer-metrics 模式同样只保留匹配 HE 的 IHC 细胞，但不写死颜色，而是输出
+每个细胞的单核平均 DAB 供 image_view 拖动阈值实时着色（不使用簇级 max 聚合，
+避免相邻细胞互相污染）。
 
 QuPath 按分类名着色（同名分类共享一种颜色），所以只改 color 的话
 QuPath 里仍然全绿/全红。默认行为：阳性细胞的 classification.name
@@ -63,14 +66,18 @@ QuPath 里仍然全绿/全红。默认行为：阳性细胞的 classification.na
 常用命令
   # 先 dry-run 看会处理哪些 patch / 阳性概况
   /home/linjiatai/miniforge3/envs/core/bin/python ihc_dab_match.py \
-      --root /media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/test3/image2 \
+      --root /media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/test4/image2 \
       --dry-run
       
       
   # 正式运行
 /home/linjiatai/miniforge3/envs/core/bin/python ihc_dab_match.py \
-    --root /media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/test4/image1 \
+    --root /media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/test4/image2 \
     --dab-threshold 0.015
+
+/home/linjiatai/miniforge3/envs/core/bin/python ihc_dab_match.py \
+    --root /media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/test4/image2 \
+    --viewer-metrics
 
     
   # 调整 DAB 阈值 / 距离上限
@@ -101,6 +108,7 @@ HE_YELLOW = [255, 234, 0]  # HE 未匹配（亮黄 #ffea00，与 image_view 显�
 RED = [239, 68, 68]        # 阳性 / 匹配上（#ef4444，与 image_view 强阳性同色）
 
 BIG = 1e6             # Hungarian 中“不可匹配”的代价
+VIEWER_METRICS_VERSION = 4  # 4 = 两边都带匹配关系 + DAB（HE 继承匹配 IHC 的 DAB 最大值）
 
 
 # ---------------------------------------------------------------- 工具函数
@@ -150,6 +158,10 @@ def parse_args():
     p.add_argument("--he-pos-name", default="HE: Positive",
                    help="匹配上的 HE 细胞的分类名（默认 'HE: Positive'）")
     p.add_argument("--dry-run", action="store_true", help="只打印会处理哪些 patch，不写文件")
+    p.add_argument("--viewer-metrics", action="store_true",
+                   help="image_view 模式：只保留与 HE 肿瘤细胞匹配的 IHC 细胞，不写死分类颜色，"
+                        "把每个细胞的 DAB 指标与 HE↔IHC 匹配关系写入 GeoJSON 属性，"
+                        "直接覆盖 <root>/{ihc_geo,he_geo}/ 里的原始版本，供前端拖动阈值实时着色")
     return p.parse_args()
 
 
@@ -461,8 +473,172 @@ def find_patch_stems(ihc_geo_files):
     return stems
 
 
+def export_viewer_metrics(args):
+    """Export DAB metrics for image_view without baking colors.
+
+    IHC nuclei are filtered to those matched to HE tumor cells (same he-first
+    rule as the judged output), so non-tumor annotations do not reach the
+    viewer. Both sides carry matching + DAB so they can be graded together:
+      IHC: pathoalign_dab          mean DAB OD inside that nucleus
+           pathoalign_matched_he   names of the HE nuclei it matched
+      HE : pathoalign_matched_ihc  names of the IHC nuclei it matched
+           pathoalign_dab          max DAB among its matched IHC nuclei
+                                   (HE has no DAB of its own; inherited)
+    The browser can then re-threshold and recolor both sides instantly.
+
+    Grading uses the per-nucleus mean, not a cluster aggregate: merging nearby
+    nuclei and taking the maximum let pale cells inherit a dark neighbour's
+    value, which inverted the visual ordering.
+    """
+    root = args.root
+    he_dir = args.he_dir or os.path.join(root, "he")
+    ihc_dir = args.ihc_dir or os.path.join(root, "ihc")
+    he_geo_dir = args.he_geo_dir or os.path.join(root, "he_geo")
+    ihc_geo_dir = args.ihc_geo_dir or os.path.join(root, "ihc_geo")
+    # 直接把匹配+DAB 后的 geojson 写回切片目录的 he_geo/、ihc_geo/，
+    # 覆盖 batch_cut 生成的原始未匹配版本；不再额外生成 viewer_geo/。
+    out_dir = args.output_dir or root
+    out_he_geo = os.path.join(out_dir, "he_geo")
+    out_ihc_geo = os.path.join(out_dir, "ihc_geo")
+
+    ihc_geo_files = sorted(glob.glob(os.path.join(ihc_geo_dir, "*.geojson")))
+    if not ihc_geo_files:
+        sys.exit(f"未找到 IHC geojson: {ihc_geo_dir}")
+
+    jobs = find_patch_stems(ihc_geo_files)
+    print(f"viewer 指标导出：发现 {len(jobs)} 个 IHC patch")
+    print(f"匹配模式={args.match_mode}，按单核平均 DAB 分级")
+
+    done = 0
+    for stem, stain, ihc_geo_path in jobs:
+        he_geo_path = os.path.join(he_geo_dir, stem + "_HE.geojson")
+        he_tif_path = os.path.join(he_dir, stem + ".tif")
+        ihc_tif_path = os.path.join(ihc_dir, f"{stem}_IHC_tile_{stain}.tif")
+        missing = [p for p in (he_geo_path, he_tif_path, ihc_tif_path) if not os.path.exists(p)]
+        if missing:
+            print(f"[跳过] {stem} 缺少文件: {', '.join(missing)}")
+            continue
+
+        ihc_img = tifffile.imread(ihc_tif_path)
+        if ihc_img.ndim == 2:
+            ihc_img = np.stack([ihc_img] * 3, axis=-1)
+        if ihc_img.shape[2] > 3:
+            ihc_img = ihc_img[..., :3]
+        if ihc_img.dtype != np.uint8:
+            ihc_img = np.clip(ihc_img, 0, 255).astype(np.uint8)
+        dab = rgb2hed(ihc_img)[..., 2]
+
+        ihc_data = load_json(ihc_geo_path)
+        # 就地覆盖后，重复运行不能把已过滤的 IHC 再过滤一次。
+        # v4 标志：IHC 带 pathoalign_matched_he，有则跳过该 patch。
+        first_props = ((ihc_data.get("features") or [{}])[0].get("properties") or {})
+        if "pathoalign_matched_he" in first_props:
+            print(f"[跳过] {stem} 已是 viewer-metrics v4，不重复过滤")
+            continue
+        he_data = load_json(he_geo_path)
+
+        ihc_records = []
+        for feat in ihc_data.get("features", []):
+            ring = polygon_ring(feat)
+            poly = make_shapely(ring) if ring is not None else None
+            mean_dab, n_px = cell_mean_dab(dab, ring) if ring is not None else (None, 0)
+            ihc_records.append({"feat": feat, "poly": poly, "dab": mean_dab, "npx": n_px})
+
+        he_records = []
+        for feat in he_data.get("features", []):
+            ring = polygon_ring(feat)
+            he_records.append({
+                "feat": feat,
+                "poly": make_shapely(ring) if ring is not None else None,
+                "name": (feat.get("properties") or {}).get("name") or None,
+            })
+
+        valid_ihc = [k for k, rec in enumerate(ihc_records) if rec["poly"] is not None]
+        valid_he = [k for k, rec in enumerate(he_records) if rec["poly"] is not None]
+
+        # Per-nucleus mean DAB is the value the viewer grades on. Cluster-level
+        # max aggregation merged adjacent independent nuclei and let a pale
+        # nucleus inherit a dark neighbour's value, so it is no longer used for
+        # per-cell display (the judge path still keeps its own aggregation).
+        for local in valid_ihc:
+            rec = ihc_records[local]
+            props = rec["feat"].setdefault("properties", {})
+            props["pathoalign_dab"] = (
+                round(rec["dab"], 6) if rec["dab"] is not None else None
+            )
+
+        # HE <-> IHC matching (he-first vote, independent of threshold).
+        _red_local, match_info = match_vote(
+            [ihc_records[k]["poly"] for k in valid_ihc],
+            [he_records[k]["poly"] for k in valid_he],
+            args.max_dist, args.w_dist, args.w_overlap,
+            args.min_overlap, args.min_score,
+        )
+        matched_by_he = {}
+        matched_he_by_ihc = {}
+        he_name = {k: ((he_records[k]["feat"].get("properties") or {}).get("name")
+                       or f"feature-{k}") for k in valid_he}
+        for i, j, _d, _c, _s in match_info:
+            ihc_idx = valid_ihc[i]
+            he_idx = valid_he[j]
+            name = (ihc_records[ihc_idx]["feat"].get("properties") or {}).get("name")
+            if not name:
+                name = f"feature-{ihc_idx}"
+            matched_by_he.setdefault(he_idx, []).append(name)
+            matched_he_by_ihc.setdefault(ihc_idx, []).append(he_name[he_idx])
+        for he_idx, names in matched_by_he.items():
+            props = he_records[he_idx]["feat"].setdefault("properties", {})
+            props["pathoalign_matched_ihc"] = names
+        for ihc_idx, names in matched_he_by_ihc.items():
+            props = ihc_records[ihc_idx]["feat"].setdefault("properties", {})
+            props["pathoalign_matched_he"] = names
+
+        # HE 细胞本身没有 DAB 可测，继承它匹配到的 IHC 细胞的 DAB。
+        # 一个 HE 匹配多个 IHC 时取最大值，避免强阳性被平均稀释。
+        dab_by_ihc_name = {}
+        for idx, rec in enumerate(ihc_records):
+            nm = ((rec["feat"].get("properties") or {}).get("name")
+                  or f"feature-{idx}")
+            dab_by_ihc_name[nm] = ((rec["feat"].get("properties") or {}).get("pathoalign_dab"))
+        for he_idx, names in matched_by_he.items():
+            dabs = [dab_by_ihc_name[n] for n in names
+                    if dab_by_ihc_name.get(n) is not None]
+            if dabs:
+                props = he_records[he_idx]["feat"].setdefault("properties", {})
+                props["pathoalign_dab"] = round(max(dabs), 6)
+
+        # Keep only IHC nuclei matched to HE tumor cells, same as he-first
+        # judging; non-tumor IHC annotations are removed from viewer_geo.
+        kept_ihc = {valid_ihc[i] for i, _j, _d, _c, _s in match_info}
+        n_removed_ihc = len(ihc_records) - len(kept_ihc)
+        ihc_data["features"] = [
+            rec["feat"] for idx, rec in enumerate(ihc_records) if idx in kept_ihc
+        ]
+
+        out_ihc_path = os.path.join(out_ihc_geo, os.path.basename(ihc_geo_path))
+        out_he_path = os.path.join(out_he_geo, os.path.basename(he_geo_path))
+        save_json(ihc_data, out_ihc_path)
+        save_json(he_data, out_he_path)
+        done += 1
+        n_match = len(match_info)
+        print(f"[完成] {stem} ({stain}): IHC 保留 {len(kept_ihc)}/{len(ihc_records)}"
+              f"（删除未匹配 {n_removed_ihc}），"
+              f"HE {len(he_records)} 个细胞，匹配 {n_match} 对")
+        print(f"        -> {out_ihc_path}")
+        print(f"        -> {out_he_path}")
+
+    if done:
+        with open(os.path.join(out_dir, "VERSION"), "w", encoding="utf-8") as fh:
+            fh.write(str(VIEWER_METRICS_VERSION))
+
+    print(f"\nviewer 指标导出完成：{done}/{len(jobs)} 个 patch，输出目录 {out_dir}")
+
+
 def main():
     args = parse_args()
+    if args.viewer_metrics:
+        export_viewer_metrics(args)
+        return
     root = args.root
     he_dir = args.he_dir or os.path.join(root, "he")
     ihc_dir = args.ihc_dir or os.path.join(root, "ihc")
@@ -702,6 +878,17 @@ def main():
     print(f"\n全部完成：IHC 阳性合计 {total_pos}，HE 阳性合计 {total_he_blue}"
           f"，重叠救援合计 {total_rescued}")
     print(f"输出目录: {out_dir}")
+
+    viewer_dir = os.path.join(root, "viewer_geo")
+    if os.path.isdir(viewer_dir):
+        try:
+            with open(os.path.join(viewer_dir, "VERSION"), encoding="utf-8") as fh:
+                viewer_version = int(fh.read().strip())
+        except (OSError, ValueError):
+            viewer_version = 0
+        if viewer_version < VIEWER_METRICS_VERSION:
+            print(f"[提示] image_view 读取的是 {viewer_dir}，当前版本较旧；"
+                  f"请加 --viewer-metrics 重新生成，或删除该目录后重跑 cut_patches.py")
 
 
 if __name__ == "__main__":

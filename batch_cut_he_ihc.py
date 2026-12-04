@@ -1267,9 +1267,9 @@ def run(args):
     data_root = pathlib.Path(args.data_root)
     out_root = pathlib.Path(args.out_root)
     out_root.mkdir(parents=True, exist_ok=True)
-    if getattr(args, "layout", "flat") == "image":
-        for d in layout_dirs(out_root, "image").values():
-            d.mkdir(parents=True, exist_ok=True)
+    # 注意：不要在这里创建 out_root/{he,ihc,he_geo,ihc_geo,mask}。
+    # image 布局下真正的输出在 <out_root>/<切片名>/ 下，由 process_tile()
+    # 调用 layout_dirs(out_dir, layout) 时按需创建；根目录这几个永远是空的。
     st = state_dir(out_root)
     st.mkdir(parents=True, exist_ok=True)
     log = Logger(st / "batch.log")
@@ -1569,10 +1569,10 @@ def main():
                    help="只跑这些序号，逗号分隔，如 1,2,15")
     p.add_argument("--tile-size", type=int, default=1000,
                    help="核心 tile 边长（输出像素），默认 1000")
-    p.add_argument("--margin", type=int, default=50,
-                   help="四周冗余（输出像素），默认 50")
-    p.add_argument("--overflow", type=int, default=50,
-                   help="GeoJSON 额外保留到画布外的像素，默认 50")
+    p.add_argument("--margin", type=int, default=0,
+                   help="四周冗余（输出像素），默认 0（patch 与标注同为 tile-size 大小）")
+    p.add_argument("--overflow", type=int, default=0,
+                   help="GeoJSON 额外保留到画布外的像素，默认 0")
     p.add_argument("--out-mpp", type=float, default=0.5,
                    help="输出 mpp，默认 0.5（20x）")
     p.add_argument("--simplify", type=float, default=0.5,
