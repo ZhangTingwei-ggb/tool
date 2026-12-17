@@ -8,7 +8,7 @@
      校验 HE 肿瘤 mask、HE HoVerNet dat、IHC cellpose dat 是否齐全；
   2. 读取 HE 肿瘤 mask，按不重叠网格（步长 = 核心边长 =
      tile-size x out-mpp，默认 1000px@0.5mpp = 500 um）统计每个核心的
-     肿瘤像素占比，>= --tumor-ratio（默认 5%）的才保留，
+     肿瘤像素占比，>= --tumor-ratio（默认 40%）的才保留，
      生成 batch_cut_he_ihc.py 的 CSV 坐标配置（替代原来手写的 15 个坐标）；
   3. 调用 batch_cut_he_ihc.py --config 切出 HE/IHC tif、HE/IHC geojson、
      肿瘤 mask png（--layout image，关预览、关 QuPath 校验，
@@ -27,11 +27,12 @@
 用法（需要 skimage/cv2/zarr/openslide 的环境，与 ihc_dab_match 一致）：
   PY=/home/linjiatai/miniforge3/envs/core/bin/python
 
+  
   $PY run_mask_pipeline.py --check     # 只检查文件配对和完整性
   $PY run_mask_pipeline.py --dry-run   # 再加 mask 网格统计（每张切多少 patch）
   $PY run_mask_pipeline.py             # 全量跑
   $PY run_mask_pipeline.py --only 2615223-1   # 只跑部分切片
-  $PY run_mask_pipeline.py --exclude 2615446-1,2615446-2  # 排除配准失败的切片
+  $PY run_mask_pipeline.py --exclude 2615446-1,2615446-2,  # 排除配准失败的切片
   $PY run_mask_pipeline.py --skip-match                   # 只切图不匹配
   $PY run_mask_pipeline.py --also-judged                  # 额外输出按阈值判定的 geojson
 
@@ -586,8 +587,8 @@ def main():
     p.add_argument("--out-mpp", type=float, default=0.5, help="输出 mpp，默认 0.5")
     p.add_argument("--simplify", type=float, default=0.5, help="轮廓简化容差")
     # mask 选点
-    p.add_argument("--tumor-ratio", type=float, default=0.05,
-                   help="核心内肿瘤像素占比阈值，默认 0.05")
+    p.add_argument("--tumor-ratio", type=float, default=0.40,
+                   help="核心内肿瘤像素占比阈值，默认 0.40（40%%）")
     p.add_argument("--tumor-class", type=int, default=1,
                    help="mask 里的肿瘤类别值，默认 1")
     p.add_argument("--step-um", type=float, default=None,
