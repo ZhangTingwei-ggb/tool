@@ -1,0 +1,43 @@
+{
+  "purpose": "Overall research plan; real images illustrate inputs/outputs, not a new evaluation.",
+  "nuclei_crop_xywh": [
+    112,
+    74,
+    224,
+    224
+  ],
+  "gt_inset_crop_xywh": [
+    200,
+    150,
+    120,
+    120
+  ],
+  "ihc_crop_xywh": [
+    180,
+    180,
+    600,
+    600
+  ],
+  "prediction_cache_seed": 5,
+  "nuclear_output_maps": "Cached teacher and MobileNetV3-Large + output KD + ILTD predictions.",
+  "gland_output_maps": "Cached GlaS testA_1 teacher and student predictions; separate image/task.",
+  "ihc_contours": "Existing prototype output; not GT and not lightweight-student evaluation.",
+  "dab": "Display-only optical-density decomposition; per-image percentile scaling, no positivity threshold.",
+  "bar_charts": "Schematic seven-channel probability vectors; not recovered model probabilities.",
+  "source_files_sha256": {
+    "/media/linjiatai/086399513677BED71/zhang/gra/0.会议/ICDIP2027_投稿稿件/实图对比候选/prediction_provenance.json": "633e4e9a3943801e076c7077a5f5dd02eeb8f15daf9639418abb60b7d952d469",
+    "/media/linjiatai/086399513677BED71/zhang/dataset/cerberus/nuclear/lizard/lizard_images2/Lizard_Images2/glas_23.png": "1213c7c3f777b8f332e89de6191761655a24d2690cdfd2b9e419e42a561282a6",
+    "/media/linjiatai/086399513677BED71/zhang/dataset/cerberus/nuclear/lizard/lizard_labels/Lizard_Labels/Labels/glas_23.mat": "61ea793105c4ac3a7a3e7e3155795169ea6f6c6cbe2debb8739919adc174e501",
+    "/media/linjiatai/086399513677BED71/zhang/dataset/cerberus/gland/GlaS/image/testA_1.bmp": "c04cb3545b9e2dfd36a127288f251f0f6fc6d636688c911090184e431e07db07",
+    "/media/linjiatai/086399513677BED71/zhang/gra/0.会议/ICDIP2027_投稿稿件/实图对比候选/predictions/nuclei_glas_23_teacher.npz": "5922ce6cd7ef61ee5404019e54c84fed2a8b453c6162162ed61f5191a50f256e",
+    "/media/linjiatai/086399513677BED71/zhang/gra/0.会议/ICDIP2027_投稿稿件/实图对比候选/predictions/gland_testA_1_teacher.npz": "7b53f78e6e294bea56a428db8736dc02b9431e31f90e54356ba138af2e40a7d7",
+    "/media/linjiatai/086399513677BED71/zhang/gra/0.会议/ICDIP2027_投稿稿件/实图对比候选/predictions/nuclei_glas_23_iltd.npz": "c0e5f68f739b80d0f47e9a4463e43c2d29d6aeb2a3e92efaf7d1dc5f8e5218f9",
+    "/media/linjiatai/086399513677BED71/zhang/gra/0.会议/ICDIP2027_投稿稿件/实图对比候选/predictions/gland_testA_1_iltd.npz": "0eb2433160986877a33b222b21b35e1c925d3293a277665a1280494280033337",
+    "/media/linjiatai/086399513677BED71/zhang/gra/硕士毕业材料/07_图表与证据/ihc_example_sources.json": "9f52b0469ba7727451486e8cef131c603be2076cd181362c290c62499fb7b1ee",
+    "/media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/out_40%/image_patch_2615223-4/ihc/2615223-4_he_tile_cx23797_cy33316_1000_m0_mpp0.5_IHC_tile_KI67.tif": "23125efa1bdde573bcc18e291ea9954feda21249ceda2ccff67cfd713dd6223e",
+    "/media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/out_40%/image_patch_2615223-4/he/2615223-4_he_tile_cx23797_cy33316_1000_m0_mpp0.5.tif": "334eb0cd872f1713ee1d3542c8d0883f483235ef815b5dc56c0e904f8be5df23",
+    "/media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/out_40%/image_patch_2615223-4/mask/2615223-4_he_tile_cx23797_cy33316_1000_m0_mpp0.5_mask.png": "04cce54d2feed78269d01574e50f49a7379bf054ac6c10fd8e1bbad2e04174a9",
+    "/media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/out_40%/image_patch_2615223-4/he_geo/2615223-4_he_tile_cx23797_cy33316_1000_m0_mpp0.5_HE.geojson": "d772256daa750989664fbe0fb49851b87d09e030d37d4adb09a7c9d20b91bf20",
+    "/media/linjiatai/086399513677BED71/zhang/dataset/20260924_gd_he_ihc/out_40%/image_patch_2615223-4/ihc_geo/2615223-4_he_tile_cx23797_cy33316_1000_m0_mpp0.5_IHC_KI67.geojson": "3a68b5838b2be6bea041bc995bbf692f1654412b0d59f81d5e4792973a0e5c9d"
+  }
+}
